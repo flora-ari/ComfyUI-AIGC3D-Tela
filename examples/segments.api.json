@@ -1,0 +1,24 @@
+{
+  "1": {
+    "class_type": "AICG3D_H3PromptSegmentSplit",
+    "inputs": {
+      "global_prompt_visible": true, "global_text": "清晨的山湖，写实镜头。",
+      "text": "第1段（3秒）\n薄雾沿湖面缓缓散开。\n第2段（4秒）\n镜头从岸边移向水中倒影。",
+      "mode": "自动识别", "custom_regex": "", "keep_header": false,
+      "seconds_mode": "跟随文本标注", "default_seconds": 5,
+      "auto_fill": false, "randomize_seed": false, "max_segments": 64, "seed_start": 0
+    }
+  },
+  "2": {
+    "class_type": "AIGC3D_TelaSegments",
+    "inputs": {"prompt_segments": ["1", 1], "segment_index": 0, "fallback_seconds": 5, "seed_start": 42}
+  },
+  "3": {
+    "class_type": "AIGC3D_TelaVideo",
+    "inputs": {"prompt": ["2", 0], "seconds": ["2", 1], "seed": ["2", 2], "width": 960, "height": 544, "audio": "generate"}
+  },
+  "4": {
+    "class_type": "SaveVideo",
+    "inputs": {"video": ["3", 0], "filename_prefix": "video/Tela", "format": "mp4", "format.codec": "auto"}
+  }
+}
