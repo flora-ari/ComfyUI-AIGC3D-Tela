@@ -16,6 +16,8 @@ git clone https://github.com/flora-ari/ComfyUI-AIGC3D-Tela.git custom_nodes/Comf
 
 也可以下载 ZIP 解压。确保 `custom_nodes/ComfyUI-AIGC3D-Tela/__init__.py` 和 `web/` 在同一级，不要多套一层目录。重启 ComfyUI，刷新画布，搜索分类 `AIGC3D/Tela`。应有 **Tela · 视频生成** 和 **Tela · AICG3D 分段桥接**。发布目录包含编译好的 JS，使用者不需要 Node.js，也不用更换 PyTorch。
 
+**启动白名单**：如果启动器启用了 `--disable-all-custom-nodes`，请把实际目录名 `ComfyUI-AIGC3D-Tela` 追加到已有 `--whitelist-custom-nodes` 名单，保留原条目。分段工作流还需要 `comfyui-AICG3D`。目录名必须逐字匹配；从 GitHub ZIP 解压得到的 `-main` 后缀也会影响匹配。不要为装一个插件关闭整个白名单。安装与服务就绪是两件事：没有运行 Tela 也应能看到两个节点。
+
 已用 Git 安装的用户在 ComfyUI 根目录更新，不要重复克隆：
 
 ```powershell
@@ -53,6 +55,10 @@ Invoke-RestMethod http://127.0.0.1:8765/readyz
 - **素材**：资源库 `media_bundle` 接 `AICG3D_H3MediaSplitter`，将标准 `image_1 / video_1 / audio_1` 按需接 `ref_images / ref_video / ref_audio`。多张图先合成 IMAGE 批次，按批次顺序编号。`@图片2`、`@视频1`、`@音频1` 会转成 `<Picture 2>`、`<Video 1>`、`<Audio 1>`；标签只标号，不会自动去资源库取素材。首尾帧用支持该模式的 FL2VA 服务，`first_frame` 取批次首张、`last_frame` 取末张。
 
 [两段示例](examples/segments.api.json) 是 **API 格式的 prompt 对象**，不是带画布布局的工作流。示例按顺序生成 3 秒和 4 秒两条视频，种子 42、43。列表由 ComfyUI 逐项执行；并非一个连续镜头，不自动继承前段尾帧，也不做整片拼接。不能将 `VIDEO` 直接接到主插件要求 `MINIMAX_H3_SEQUENCE_SEGMENT` 的最终合成入口。主插件的 `h3_bundle`、模型补丁和采样器不会传入 Tela。
+
+**分段与参考图不是一一对应的。** `ref_images` 接的是同一段的多张图片，不是每段一张。单个 IMAGE 批次配 `segment_index=0` 时，各段共用整个批次。若各段素材不同，请逐段指定段号并切换素材，或每段使用独立的生成分支；不要把各段的参考图直接拼成一批。段内有 `[Shot 1]` 等标签时，解析器选择「分隔线 ---」，只在段与段之间放单独一行 `---`，同时确认上游 `max_segments` 没有限制到 1。
+
+**六图示例**：用 Ref2VA 服务，将六张同尺寸图片依次用 ImageBatch 合成一个批次，按 `<Picture 1>` 到 `<Picture 6>` 引用。可设 `width=320`、`height=192`、`seconds=11`、`seed=27140100`、`steps=20`、`cfg=1`、`audio=generate`。节点不替换模型、不改尺寸，也不把秒数转换成帧数。上游 [H3 几何规则](https://github.com/sfumato-ai/tela/blob/1e3c35d16d03945dd45a3a17facdb3b87eabf5b2/native/src/models/h3/geometry.cpp) 要求显式宽高均为 32 的正整数倍，多帧按 `17k+5` 向上对齐。以 24 fps 为例，11 秒对应 264 帧，计算可能对齐到 277 帧。剪辑请读取返回 MP4 的实际帧数、帧率和音轨，不要假设固定长度。服务拒绝的参数会显示报错，支持的输入组合、显存需求取决于引擎与检查点。
 
 ## 参数与排障
 
@@ -112,4 +118,4 @@ npm run build
 npm test
 ```
 
-测试使用模拟的 Tela HTTP 响应和合成媒体，不需要真实任务或模型。它们验证协议、节点、媒体往返与菜单行为，不验证 H3 成片效果或超分画质。
+测试在随机回环端口启动临时模拟服务，只传输合成媒体，结束后关闭，不会连接真实引擎。用六张 768×768 图验证批次顺序、请求参数，再用带声音的短 MP4 检查原生保存、解码和实际帧率。测试不验证 H3 成片效果或超分画质。

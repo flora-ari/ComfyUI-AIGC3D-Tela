@@ -83,6 +83,14 @@ class TelaClientTests(unittest.TestCase):
         for c in self.conn.request.call_args_list:
             self.assertEqual(c.kwargs["headers"]["Authorization"], "Bearer test-key")
 
+    def test_auth_is_not_echoed_in_failure_or_cleanup_log(self):
+        os.environ["TELA_API_KEY"] = "synthetic-key"
+        error = {"message": "invalid token: synthetic-key"}
+        with self.assertLogs(level="WARNING") as logs, self.assertRaises(RuntimeError) as raised:
+            self.render(job("failed", error=error), response({"error": error}, status="401 Unauthorized"))
+        self.assertNotIn("synthetic-key", str(raised.exception))
+        self.assertNotIn("synthetic-key", "".join(logs.output))
+
     def test_invalid_port_never_connects(self):
         for port in ("0", "65536", "example.invalid:8765"):
             with self.subTest(port=port), self.assertRaises(ValueError):

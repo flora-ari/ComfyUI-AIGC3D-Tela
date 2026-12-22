@@ -9,11 +9,14 @@ import time
 from contextlib import closing
 
 
-def _message(body, fallback):
+def _message(body, fallback, key):
     error = body.get("error") if isinstance(body, dict) else None
     if isinstance(error, dict):
         error = error.get("message")
-    return str(error or fallback)[:500]
+    text = str(error or fallback)
+    if key:
+        text = text.replace(key, "[redacted]")
+    return text[:500]
 
 
 def render_video(payload, destination, *, progress, check_interrupt, timeout_s):
@@ -23,6 +26,8 @@ def render_video(payload, destination, *, progress, check_interrupt, timeout_s):
     headers = {"Content-Type": "application/json"}
     key = os.environ.get("TELA_API_KEY")
     if key:
+        if not key.isascii() or not key.isprintable():
+            raise ValueError("TELA_API_KEY 不能含换行、控制字符或非 ASCII 字符")
         headers["Authorization"] = f"Bearer {key}"
     deadline = time.monotonic() + timeout_s
 
@@ -41,9 +46,10 @@ def render_video(payload, destination, *, progress, check_interrupt, timeout_s):
             with conn.getresponse() as response:
                 if not 200 <= response.status < 300:
                     try:
-                        detail = _message(json.loads(response.read(65536)), response.reason)
+                        error_body = json.loads(response.read(65536))
                     except ValueError:
-                        detail = response.reason
+                        error_body = None
+                    detail = _message(error_body, response.reason, key)
                     raise RuntimeError(f"Tela HTTP {response.status}: {detail}")
                 if cleanup:
                     return
@@ -81,7 +87,7 @@ def render_video(payload, destination, *, progress, check_interrupt, timeout_s):
                 if job.get("id") != job_id:
                     raise RuntimeError("Tela 返回的任务 ID 不匹配")
             if job.get("status") != "completed":
-                raise RuntimeError(f"Tela 视频任务 {job_id} 未完成：{_message(job, job.get('status'))}")
+                raise RuntimeError(f"Tela 视频任务 {job_id} 未完成：{_message(job, job.get('status'), key)}")
             request("GET", path + "/content")
             progress(100)
         finally:

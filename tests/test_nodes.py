@@ -9,8 +9,11 @@ import sys
 import unittest
 import wave
 from fractions import Fraction
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +23,9 @@ if not (CORE / "comfy_api").is_dir():
 sys.path.insert(0, str(CORE))
 
 import torch
+import folder_paths
 from comfy_api.latest import InputImpl, Types
+from comfy_extras.nodes_video import CreateVideo, GetVideoComponents, SaveVideo
 from PIL import Image
 
 
@@ -61,6 +66,82 @@ class NodeTests(unittest.TestCase):
         for mode, expected in [("不改动", 7), ("固定值", 5)]:
             _, segments = split.run(**{**params, "seconds_mode": mode})
             self.assertEqual(bridge(segments, 1, 7, 42)[1], [expected])
+
+    @unittest.skipUnless(SPLITTER.exists(), "Install comfyui-AICG3D to check the optional bridge")
+    def test_shots_inside_divider_segments(self):
+        parser = load("test_aicg3d_split", SPLITTER).AICG3DPromptSegmentSplit()
+        parts = ["[Shot 1] 石桥\n[Shot 2] 流水", "[Shot 1] 溪岸"]
+        _, segments = parser.run("\n---\n".join(parts), "分隔线 ---", "", False, "固定值", 11)
+        bridge = plugin.TelaSegments.execute
+        self.assertEqual(bridge(segments, 0, 5, 27140100).result, (parts, [11, 11], [27140100, 27140101]))
+        for invalid in (-1, 3):
+            with self.assertRaises(ValueError):
+                bridge(segments, invalid, 5, 42)
+        with self.assertRaises(ValueError):
+            bridge([], 0, 5, 42)
+
+    def test_loopback_six_refs_and_audio(self):
+        refs = torch.arange(6, device="cuda", dtype=torch.float32).view(6, 1, 1, 1).expand(6, 768, 768, 3) / 5
+        sound = torch.sin(torch.arange(9600, device="cuda") * 0.1).view(1, 1, -1) * 0.25
+        clip = CreateVideo.execute(refs[:, :192, :320], 30, {"waveform": sound, "sample_rate": 48000})[0]
+        mp4 = BytesIO()
+        clip.save_to(mp4, format=Types.VideoContainer.MP4, codec=Types.VideoCodec.H264)
+        prompt = " ".join(f"<Picture {i}>" for i in range(1, 7))
+        job = "/v1/videos/vid_00000001_123456ab"
+        requests = []
+
+        class Stub(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self):
+                requests.append((self.command, self.path))
+                code, content_type = 200, "application/json"
+                if self.command == "POST":
+                    self.server.payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    code, data = 202, b'{"id":"vid_00000001_123456ab","status":"queued"}'
+                elif self.path == job + "/content":
+                    data, content_type = mp4.getvalue(), "video/mp4"
+                elif self.command == "DELETE":
+                    code, data = 204, b""
+                else:
+                    data = b'{"id":"vid_00000001_123456ab","status":"completed"}'
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_DELETE = reply
+
+        with HTTPServer(("127.0.0.1", 0), Stub) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with patch.dict(os.environ, AIGC3D_TELA_PORT=str(server.server_port), TELA_API_KEY=""):
+                    video = plugin.TelaVideo.execute(prompt, 320, 192, 11, 27140100, "generate",
+                                                    steps=20, cfg=1.0, ref_images=refs, timeout_s=15)[0]
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(requests, [("POST", "/v1/videos"), ("GET", job), ("GET", job + "/content"), ("DELETE", job)])
+        pngs = server.payload.pop("images")
+        self.assertEqual(server.payload, {"prompt": prompt, "size": "320x192", "seconds": 11, "seed": 27140100,
+                                          "audio": "generate", "steps": 20, "cfg": 1.0})
+        self.assertEqual(len(pngs), 6)
+        for index, uri in enumerate(pngs):
+            with Image.open(BytesIO(base64.b64decode(uri.split(",")[1]))) as image:
+                self.assertEqual(image.size, (768, 768))
+                self.assertEqual(image.getpixel((0, 0)), (index * 51,) * 3)
+        with TemporaryDirectory() as tmp, patch.object(folder_paths, "get_output_directory", return_value=tmp):
+            SaveVideo.PREPARE_CLASS_CLONE(None).execute(video, "test", "mp4")
+            saved = InputImpl.VideoFromFile(str(next(Path(tmp).glob("*.mp4"))))
+            for source in (video, saved):
+                images, audio, fps = GetVideoComponents.execute(source).result[:3]
+                self.assertEqual(tuple(images.shape), (6, 192, 320, 3))
+                self.assertEqual(fps, 30)
+                self.assertEqual(audio["sample_rate"], 48000)
+                self.assertGreater(audio["waveform"].abs().max().item(), 0.1)
 
     def test_media_and_video_roundtrip(self):
         images = torch.stack([torch.zeros(32, 64, 3, device="cuda"), torch.ones(32, 64, 3, device="cuda")])
